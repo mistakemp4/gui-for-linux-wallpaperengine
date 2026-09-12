@@ -6,6 +6,7 @@ try:
 except ValueError:
     pass
 from gi.repository import Gtk, Adw, Gdk, Gio
+from py_GUI.const import WORKSHOP_PATH
 
 class WelcomeDialog(Gtk.Window):
     def __init__(self, parent, config, integrator):
@@ -67,7 +68,7 @@ class WelcomeDialog(Gtk.Window):
         path_input_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         step1_box.append(path_input_box)
         
-        current_path = self.config.get('workshopPath', '')
+        current_path = self.config.get('workshopPath', '') or (WORKSHOP_PATH if os.path.isdir(WORKSHOP_PATH) else '')
         self.path_entry = Gtk.Entry()
         self.path_entry.set_placeholder_text("/path/to/steamapps/workshop/content/431960")
         if current_path:
@@ -159,7 +160,7 @@ class WelcomeDialog(Gtk.Window):
     def on_browse_clicked(self, button):
         dialog = Gtk.FileChooserNative(
             title="Select Workshop Folder",
-            parent=self,
+            transient_for=self,
             action=Gtk.FileChooserAction.SELECT_FOLDER
         )
         
