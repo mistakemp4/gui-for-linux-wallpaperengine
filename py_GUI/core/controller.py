@@ -312,10 +312,11 @@ class WallpaperController:
                 except Exception:
                     pass
         subprocess.run(
-            ["pkill", "-f", "linux-wallpaperengine"],
+            ["pkill", "-f", "linux-wallpaperengine --screen-root"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            check=False
+            check=False,
+            timeout=5
         )
 
     def get_current_command(self) -> str:
