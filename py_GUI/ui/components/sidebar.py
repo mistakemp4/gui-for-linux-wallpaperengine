@@ -300,6 +300,8 @@ class Sidebar(Gtk.Box):
         self._thumb_cache = {}
         self._wallpaper_ids = []
         self._on_thumb_clicked_cb = None
+        self._tags_provider = None
+        self._on_tag_clicked_cb = None
         self._on_stop_cb = None
         self._on_lucky_cb = None
         self._on_jump_cb = None
@@ -413,7 +415,7 @@ class Sidebar(Gtk.Box):
             if child is None: break
             self.tags_flow.remove(child)
 
-        tags = wp.get('tags', [])
+        tags = (self._tags_provider(wp['id']) if self._tags_provider else None) or wp.get('tags', [])
         if isinstance(tags, str): tags = [tags]
 
         if not tags:
@@ -421,8 +423,14 @@ class Sidebar(Gtk.Box):
             lbl.add_css_class("text-muted")
             self.tags_flow.append(lbl)
         else:
-            for tag in tags[:8]:
-                chip = Gtk.Label(label=str(tag))
+            for tag in tags[:16]:
+                if self._on_tag_clicked_cb:
+                    chip = Gtk.Button(label=str(tag))
+                    chip.set_has_frame(False)
+                    chip.set_tooltip_text(f"Show #{tag}")
+                    chip.connect("clicked", lambda _, t=tag: self._on_tag_clicked_cb(t))
+                else:
+                    chip = Gtk.Label(label=str(tag))
                 chip.add_css_class("tag-chip")
                 self.tags_flow.append(chip)
 
@@ -491,6 +499,11 @@ class Sidebar(Gtk.Box):
 
     def set_thumb_clicked_callback(self, cb):
         self._on_thumb_clicked_cb = cb
+
+    def set_tag_callbacks(self, provider, on_clicked):
+        # provider(wp_id) -> tags, on_clicked(tag) filters by it
+        self._tags_provider = provider
+        self._on_tag_clicked_cb = on_clicked
 
     def set_compact_callbacks(self, on_stop=None, on_lucky=None, on_jump=None):
         self._on_stop_cb = on_stop

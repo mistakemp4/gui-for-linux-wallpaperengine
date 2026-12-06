@@ -222,6 +222,31 @@ dropdown.nav-btn > button:active {
     color: #f87171;
 }
 
+/* Folder + color filter bar */
+.filter-bar {
+    padding: 4px 12px;
+}
+
+.filter-chip {
+    background: alpha(@theme_fg_color, 0.06);
+    color: @theme_fg_color;
+    border-radius: 14px;
+    border: 1px solid alpha(@theme_fg_color, 0.1);
+    padding: 2px 12px;
+    min-height: 26px;
+    font-size: 0.85em;
+}
+
+.filter-chip:hover {
+    background: alpha(@theme_fg_color, 0.12);
+}
+
+.filter-chip:checked {
+    background: @accent_bg_color;
+    color: @accent_fg_color;
+    border-color: @accent_bg_color;
+}
+
 /* Wallpaper card - Grid view */
 .wallpaper-card {
     border-radius: 12px;

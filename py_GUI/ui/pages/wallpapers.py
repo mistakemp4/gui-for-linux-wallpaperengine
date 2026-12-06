@@ -8,7 +8,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
-from gi.repository import Gtk, Gdk, Gio, Pango, GLib
+gi.require_version("Adw", "1")
+from gi.repository import Gtk, Gdk, Gio, Pango, GLib, Adw
 
 from py_GUI.ui.components.sidebar import Sidebar
 from py_GUI.ui.components.dialogs import (
@@ -25,6 +26,7 @@ from py_GUI.core.logger import LogManager
 from py_GUI.utils import markdown_to_pango, format_size
 
 from py_GUI.core.screen import ScreenManager
+from py_GUI.core.library import LibraryManager, FAMILIES
 
 
 class WallpapersPage(Gtk.Box):
@@ -65,6 +67,10 @@ class WallpapersPage(Gtk.Box):
 
         self._current_wp_ids = []
 
+        self.library = LibraryManager()
+        self.folder_filter = ""  # "" = all, None = unsorted
+        self.color_filter = ""
+
         # Cache for filtered wallpapers
         self._filtered_wallpapers: Optional[Dict] = None
         self._filter_cache_key: Optional[tuple] = None
@@ -76,6 +82,8 @@ class WallpapersPage(Gtk.Box):
         # Toolbar
         self.build_toolbar()
         self.append(self.toolbar)
+        self.build_filter_bar()
+        self.append(self.filter_bar)
 
         # Content Box
         self.content_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -143,6 +151,7 @@ class WallpapersPage(Gtk.Box):
             lambda: getattr(self, "apply_mode", "diff")
         )
         self.sidebar.set_thumb_clicked_callback(self.select_wallpaper)
+        self.sidebar.set_tag_callbacks(self.library.tags, self.search_tag)
         self.sidebar.set_compact_callbacks(
             on_stop=self.on_stop_clicked,
             on_lucky=lambda: self.on_feeling_lucky(None),
@@ -183,7 +192,7 @@ class WallpapersPage(Gtk.Box):
         icon_sort.add_css_class("status-label")
         sort_box.append(icon_sort)
 
-        sort_options = ["Title", "Size ↓", "Size ↑", "Type", "ID"]
+        sort_options = ["Title", "Size ↓", "Size ↑", "Type", "ID", "Color"]
         self.sort_dd = Gtk.DropDown.new_from_strings(sort_options)
 
         initial_idx = 0
@@ -195,6 +204,8 @@ class WallpapersPage(Gtk.Box):
             initial_idx = 3
         elif self.sort_mode == "id":
             initial_idx = 4
+        elif self.sort_mode == "color":
+            initial_idx = 5
         self.sort_dd.set_selected(initial_idx)
 
         self.sort_dd.connect("notify::selected", self.on_sort_changed)
@@ -267,6 +278,195 @@ class WallpapersPage(Gtk.Box):
         self.btn_list.add_css_class("mode-btn")
         self._list_signal_id = self.btn_list.connect("toggled", self.on_view_list)
         view_box.append(self.btn_list)
+
+    # --- folders, color strip, tags ---
+
+    UNSORTED = "__unsorted__"
+
+    def _dot(self, hexcolor: str, size: int = 12) -> Gtk.DrawingArea:
+        rgba = Gdk.RGBA()
+        rgba.parse(hexcolor)
+
+        def draw(_area, cr, w, h):
+            cr.arc(w / 2, h / 2, min(w, h) / 2 - 1, 0, 6.2832)
+            cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 1)
+            cr.fill_preserve()
+            cr.set_source_rgba(0, 0, 0, 0.5)
+            cr.set_line_width(1)
+            cr.stroke()
+
+        dot = Gtk.DrawingArea()
+        dot.set_content_width(size)
+        dot.set_content_height(size)
+        dot.set_valign(Gtk.Align.CENTER)
+        dot.set_draw_func(draw)
+        return dot
+
+    def build_filter_bar(self):
+        self.filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.filter_bar.add_css_class("toolbar")
+        self.filter_bar.add_css_class("filter-bar")
+
+        icon = Gtk.Image.new_from_icon_name("folder-symbolic")
+        icon.add_css_class("status-label")
+        self.filter_bar.append(icon)
+        self.folder_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.filter_bar.append(self.folder_box)
+        self.filter_bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        self.color_scroll = Gtk.ScrolledWindow()
+        self.color_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        self.color_scroll.set_hexpand(True)
+        self.color_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.color_scroll.set_child(self.color_box)
+
+        for icon_name, step in (("go-previous-symbolic", -1), (None, 0), ("go-next-symbolic", 1)):
+            if not icon_name:
+                self.filter_bar.append(self.color_scroll)
+                continue
+            btn = Gtk.Button.new_from_icon_name(icon_name)
+            btn.add_css_class("flat")
+            btn.connect("clicked", lambda _, s=step: self._scroll_colors(s))
+            self.filter_bar.append(btn)
+
+    def _scroll_colors(self, direction: int):
+        adj = self.color_scroll.get_hadjustment()
+        adj.set_value(adj.get_value() + direction * max(adj.get_page_size() * 0.6, 80))
+
+    def _chips(self, box: Gtk.Box, items, current, on_pick):
+        # items: (value, label, swatch or None); one toggle group
+        while (child := box.get_first_child()) is not None:
+            box.remove(child)
+        first = None
+        for value, label, swatch in items:
+            btn = Gtk.ToggleButton()
+            btn.add_css_class("filter-chip")
+            inner = Gtk.Box(spacing=6)
+            if swatch:
+                inner.append(self._dot(swatch))
+            inner.append(Gtk.Label(label=label))
+            btn.set_child(inner)
+            if first:
+                btn.set_group(first)
+            first = first or btn
+            btn.set_active(value == current)
+            btn.connect("toggled", lambda b, v=value: b.get_active() and on_pick(v))
+            box.append(btn)
+
+    def rebuild_filter_bar(self):
+        ids = list(self.wp_manager._wallpapers)
+        folders = self.library.folders(ids)
+        if self.folder_filter not in ("", self.UNSORTED, *folders):
+            self.folder_filter = ""
+
+        count = lambda f: sum(1 for i in ids if self.library.folder(i) == f)
+        items = [("", f"All {len(ids)}", None)]
+        items += [(f, f"{f} {count(f)}", None) for f in folders]
+        if count(""):
+            items.append((self.UNSORTED, f"Unsorted {count('')}", None))
+        self._chips(self.folder_box, items, self.folder_filter, self.set_folder_filter)
+
+        # color counts follow the chosen folder
+        fams = [self.library.family(i) for i in ids if self._in_folder(i)]
+        if self.color_filter not in fams:
+            self.color_filter = ""
+        items = [("", "Any color", None)]
+        items += [(f, f"{f} {fams.count(f)}", hexc) for f, hexc in FAMILIES.items() if f in fams]
+        self._chips(self.color_box, items, self.color_filter, self.set_color_filter)
+
+    def set_folder_filter(self, folder: str):
+        if folder != self.folder_filter:
+            self.folder_filter = folder
+            self.color_filter = ""
+            # deferred: rebuilding destroys the button emitting this signal
+            GLib.idle_add(self._after_filter_change, True)
+
+    def set_color_filter(self, color: str):
+        if color != self.color_filter:
+            self.color_filter = color
+            GLib.idle_add(self._after_filter_change, False)
+
+    def _after_filter_change(self, rebuild: bool):
+        if rebuild:
+            self.rebuild_filter_bar()
+        self._invalidate_filter_cache()
+        self.refresh_wallpaper_grid()
+        self.update_sidebar_index()
+        return False
+
+    def _in_folder(self, wp_id: str) -> bool:
+        if self.folder_filter == self.UNSORTED:
+            return not self.library.folder(wp_id)
+        return not self.folder_filter or self.library.folder(wp_id) == self.folder_filter
+
+    def _parse_query(self, query: str):
+        # "#tag" words must all match a tag, the rest is text search
+        words = query.split()
+        tags = [w[1:] for w in words if w.startswith("#") and len(w) > 1]
+        return tags, " ".join(w for w in words if not w.startswith("#"))
+
+    def _all_tags(self, wp_id: str, wp: Dict):
+        e = self.library.entry(wp_id)
+        extra = e.get("steam_tags", []) + list(wp.get("tags") or [])
+        return e.get("tags", []) + [str(t).lower() for t in extra] + [self.library.family(wp_id) or ""]
+
+    def search_tag(self, tag: str):
+        # all folders, so the tag shows everywhere it's used
+        self.folder_filter = self.color_filter = ""
+        self.rebuild_filter_bar()
+        self.search_entry.set_text(f"#{tag}")
+
+    def on_categorize(self, wp_id: str):
+        wp = self.wp_manager._wallpapers.get(wp_id, {})
+        dialog = Adw.MessageDialog(
+            transient_for=self.window,
+            heading="Categorize",
+            body=wp.get("title", wp_id),
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("save", "Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+        dialog.set_close_response("cancel")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+
+        box.append(Gtk.Label(label="Folder (type a new name to make one)", xalign=0))
+        folder = Gtk.Entry(text=self.library.folder(wp_id), activates_default=True)
+        box.append(folder)
+        quick = Gtk.Box(spacing=6)
+        for name in self.library.folders(self.wp_manager._wallpapers):
+            b = Gtk.Button(label=name)
+            b.add_css_class("filter-chip")
+            b.connect("clicked", lambda _, n=name: folder.set_text(n))
+            quick.append(b)
+        box.append(quick)
+
+        auto = self.library.auto_family(wp_id) or "none"
+        names = list(FAMILIES)
+        box.append(Gtk.Label(label="Color group", xalign=0))
+        color = Gtk.DropDown.new_from_strings([f"auto ({auto})"] + names)
+        picked = self.library.entry(wp_id).get("family")
+        color.set_selected(names.index(picked) + 1 if picked in names else 0)
+        box.append(color)
+
+        box.append(Gtk.Label(label="Tags (comma separated)", xalign=0))
+        tags = Gtk.Entry(text=", ".join(self.library.tags(wp_id)), activates_default=True)
+        box.append(tags)
+        dialog.set_extra_child(box)
+
+        def on_response(d, response):
+            if response == "save":
+                idx = color.get_selected()
+                self.library.categorize(
+                    wp_id, folder.get_text(), names[idx - 1] if idx else "",
+                    tags.get_text().split(","),
+                )
+                self._after_filter_change(True)
+            d.close()
+
+        dialog.connect("response", on_response)
+        dialog.present()
 
     def build_status_panel(self, parent: Gtk.Box):
         status_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -522,6 +722,7 @@ class WallpapersPage(Gtk.Box):
             2: ("size", False),
             3: ("type", False),
             4: ("id", False),
+            5: ("color", False),
         }
         self.sort_mode, self.sort_reverse = sort_map.get(idx, ("title", False))
         self.config.set("sortMode", self.sort_mode)
@@ -774,6 +975,13 @@ class WallpapersPage(Gtk.Box):
             )
 
     def refresh_wallpaper_grid(self):
+        # wallpapers are scanned after the page is built
+        ids = frozenset(self.wp_manager._wallpapers)
+        if ids != getattr(self, "_filter_bar_ids", None):
+            self._filter_bar_ids = ids
+            self.library.load()
+            self.rebuild_filter_bar()
+            self._invalidate_filter_cache()
         prev_cache_key = getattr(self, "_filter_cache_key", None)
         prev_ids = getattr(self, "_current_wp_ids", None)
 
@@ -815,7 +1023,13 @@ class WallpapersPage(Gtk.Box):
         self._filter_cache_key = None
 
     def get_filtered_wallpapers(self) -> Dict[str, Dict]:
-        cache_key = (self.search_query, self.sort_mode, self.sort_reverse)
+        cache_key = (
+            self.search_query,
+            self.sort_mode,
+            self.sort_reverse,
+            self.folder_filter,
+            self.color_filter,
+        )
         if self._filter_cache_key != cache_key or self._filtered_wallpapers is None:
             self._filtered_wallpapers = self.filter_wallpapers()
             self._filter_cache_key = cache_key
@@ -829,27 +1043,35 @@ class WallpapersPage(Gtk.Box):
                 self.log_manager.add_debug("filter_wallpapers called", "GUI")
         except Exception:
             pass
-        if not self.search_query:
-            result = dict(self.wp_manager._wallpapers)
-        else:
-            result = {}
-            for wp_id, wp in self.wp_manager._wallpapers.items():
-                title = wp.get("title", "").lower()
-                desc = wp.get("description", "").lower()
-                tags = " ".join(str(t).lower() for t in wp.get("tags", []))
+        tag_terms, text = self._parse_query(self.search_query)
+        result = {}
+        for wp_id, wp in self.wp_manager._wallpapers.items():
+            if not self._in_folder(wp_id):
+                continue
+            if self.color_filter and self.library.family(wp_id) != self.color_filter:
+                continue
+            if tag_terms:
+                tags = set(self._all_tags(wp_id, wp))
+                if not all(t in tags for t in tag_terms):
+                    continue
+            if text:
                 nickname = (
                     (self.nickname_manager.get(wp_id) or "").lower()
                     if self.nickname_manager
                     else ""
                 )
-                if (
-                    self.search_query in title
-                    or self.search_query in desc
-                    or self.search_query in tags
-                    or self.search_query in wp_id.lower()
-                    or self.search_query in nickname
-                ):
-                    result[wp_id] = wp
+                haystack = " ".join(
+                    [
+                        wp.get("title", "").lower(),
+                        wp.get("description", "").lower(),
+                        " ".join(self._all_tags(wp_id, wp)),
+                        wp_id.lower(),
+                        nickname,
+                    ]
+                )
+                if text not in haystack:
+                    continue
+            result[wp_id] = wp
 
         if self.sort_mode == "title":
             sorted_items = sorted(
@@ -867,6 +1089,12 @@ class WallpapersPage(Gtk.Box):
             sorted_items = sorted(
                 result.items(),
                 key=lambda x: x[1].get("type", "").lower(),
+                reverse=self.sort_reverse,
+            )
+        elif self.sort_mode == "color":
+            sorted_items = sorted(
+                result.items(),
+                key=lambda x: self.library.color_key(x[0]),
                 reverse=self.sort_reverse,
             )
         else:
@@ -978,6 +1206,16 @@ class WallpapersPage(Gtk.Box):
         name_box.append(lbl)
         overlay.add_overlay(name_box)
 
+        primary = self.library.color(folder_id)
+        if primary:
+            dot = self._dot(primary, 14)
+            dot.set_halign(Gtk.Align.END)
+            dot.set_valign(Gtk.Align.START)
+            dot.set_margin_top(8)
+            dot.set_margin_end(8)
+            dot.set_tooltip_text(f"Theme color {primary} · {self.library.family(folder_id)}")
+            overlay.add_overlay(dot)
+
         wp["_grid_btn"] = btn
         if folder_id == self.selected_wp:
             btn.add_css_class("selected")
@@ -1064,10 +1302,10 @@ class WallpapersPage(Gtk.Box):
         typ.set_halign(Gtk.Align.START)
         info.append(typ)
 
-        tags = wp.get("tags", [])
+        tags = self.library.tags(folder_id) or wp.get("tags", [])
         if isinstance(tags, str):
             tags = [tags]
-        tgs = ", ".join(str(x) for x in tags[:5]) if tags else "None"
+        tgs = ", ".join(str(x) for x in tags[:8]) if tags else "None"
         tl = Gtk.Label(label=f"Tags: {tgs}")
         tl.add_css_class("list-tags")
         tl.set_halign(Gtk.Align.START)
@@ -1190,6 +1428,17 @@ class WallpapersPage(Gtk.Box):
             "clicked", lambda _: (self.on_edit_nickname(folder_id), popover.popdown())
         )
         box.append(btn_edit)
+
+        btn_cat = Gtk.Button()
+        btn_cat.set_has_frame(False)
+        lbl_cat = Gtk.Label(label="Categorize…")
+        lbl_cat.set_halign(Gtk.Align.START)
+        btn_cat.set_child(lbl_cat)
+        btn_cat.set_halign(Gtk.Align.FILL)
+        btn_cat.connect(
+            "clicked", lambda _: (popover.popdown(), self.on_categorize(folder_id))
+        )
+        box.append(btn_cat)
 
         # Danger Item
         box.append(
