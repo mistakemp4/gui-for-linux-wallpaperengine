@@ -116,6 +116,8 @@ class WallpaperController:
 
         # Global args
         cmd.extend(["-f", str(self.config.get("fps", 30))])
+        # niri: background layer keeps it out of overview clones
+        cmd.extend(["--layer", "background"])
 
         # Strict boolean check with default True for None
         silence_cfg = self.config.get("silence")
