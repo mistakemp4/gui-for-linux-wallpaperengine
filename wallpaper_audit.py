@@ -12,6 +12,8 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 
+from py_GUI.core.library import desktop_family
+
 HOME = Path.home()
 WORKSHOP = HOME / ".local/share/Steam/steamapps/workshop/content/431960"
 GUI_CONFIG = HOME / ".config/linux-wallpaperengine-gui/config.json"
@@ -133,25 +135,10 @@ def brightness(frame):
     return float(out.stdout)
 
 
-def color_family(source, primary, light):
-    # how it looks: source = image seed color, light = mean frame brightness
-    r, g, b = (int(source[i:i + 2], 16) / 255 for i in (1, 3, 5))
-    h, l, s = colorsys.rgb_to_hls(r, g, b)
-    if light < 0.12 and s < 0.5:
-        return "black"
-    if light > 0.85 and s < 0.3:
-        return "white"
-    if s < 0.25:
-        return "grey"
-    if 10 <= h * 360 <= 45 and s < 0.5 and l < 0.6:
-        return "brown"
-    # otherwise the desktop color
-    deg = colorsys.rgb_to_hls(*(int(primary[i:i + 2], 16) / 255 for i in (1, 3, 5)))[0] * 360
-    for limit, name in ((15, "red"), (45, "orange"), (70, "yellow"), (160, "green"),
-                        (200, "cyan"), (255, "blue"), (290, "purple"), (340, "pink")):
-        if deg < limit:
-            return name
-    return "red"
+def looks_neutral(source, light):
+    # black/white/grey images theme with m3-content so the desktop stays muted
+    _, l, s = colorsys.rgb_to_hls(*(int(source[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+    return (light < 0.12 and s < 0.5) or (light > 0.85 and s < 0.3) or s < 0.25
 
 
 def palette(frame, scheme="vibrant"):
@@ -195,11 +182,11 @@ def main():
             frame = ensure_frame(wid, size)
             if frame:
                 pal = palette(frame)
-                fam = color_family(pal["source_color"], pal["primary"], brightness(frame))
-                # sync script uses m3-content for white/grey/black groups
-                entry["color"] = {"primary": pal["primary"],
-                                  "content": palette(frame, "m3-content")["primary"],
-                                  "source": pal["source_color"], "family": fam, "frame": frame.name}
+                content = palette(frame, "m3-content")["primary"]
+                scheme = "m3-content" if looks_neutral(pal["source_color"], brightness(frame)) else "vibrant"
+                desktop = content if scheme == "m3-content" else pal["primary"]
+                entry["color"] = {"primary": pal["primary"], "content": content, "scheme": scheme,
+                                  "family": desktop_family(desktop), "frame": frame.name}
             else:
                 print(f"{wid}: no frame", file=sys.stderr)
         print(wid, entry.get("color", {}).get("primary", "-"), entry["title"][:50], flush=True)

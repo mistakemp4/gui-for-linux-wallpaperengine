@@ -448,6 +448,7 @@ dropdown.nav-btn > button:active {
 
 .sidebar-btn.secondary {
     background: transparent;
+    color: @window_fg_color;
     border: 1px solid alpha(@theme_fg_color, 0.2);
 }
 
